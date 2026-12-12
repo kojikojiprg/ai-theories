@@ -49,6 +49,7 @@ def test_the_services_exist() -> None:
         "generation",
         "inspection",
         "instruction",
+        "quantization",
         "serving",
     }
 
@@ -147,6 +148,7 @@ def test_the_ui_files_exist_and_use_the_gpu_decorator() -> None:
         "generation",
         "inspection",
         "instruction",
+        "quantization",
         "serving",
     }
     assert gpu_function_names_in_source() == set(GPU_FUNCTION_OF.values())

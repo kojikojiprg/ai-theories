@@ -57,6 +57,7 @@ from lab.features.instruction.service import (
     instruction_choices,
     respond,
 )
+from lab.features.quantization.service import QuantizationResult, QuantizationSettings
 from lab.features.serving import ui as serving_ui
 from lab.features.serving.service import (
     BatchOutcome,
@@ -421,6 +422,15 @@ GPU_CASES: list[Any] = [
         lambda r: {"settings": SweepSettings(num_requests=8, output_mean=5)},
         id="sweep",
     ),
+    pytest.param(
+        "quantize_on_gpu",
+        lambda r: {
+            "settings": QuantizationSettings("nf4", 4, "block", 64, True),
+            "model_key": "main",
+            "num_windows": 16,
+        },
+        id="quantize-nf4-double",
+    ),
 ]
 SEEN_REVERSE = instruction_choices("reverse", "seen")[0]
 UNSEEN_ROTATE_LEFT = instruction_choices("rotate_left", "unseen")[0]
@@ -482,6 +492,11 @@ def test_gpu_function_arguments_and_outputs_cross_the_boundary(
         (sweep,) = outputs
         assert isinstance(sweep, SweepOutcome)
         assert len(sweep.throughput) == len(sweep.batch_sizes)
+    elif name == "quantize_on_gpu":
+        (result,) = outputs
+        assert isinstance(result, QuantizationResult)
+        assert result.settings == sent["settings"]
+        assert len(result.agreement) == result.num_windows == sent["num_windows"]
     else:
         (analysis,) = outputs
         assert isinstance(analysis, ModelAnalysis)
@@ -517,6 +532,8 @@ ALLOWED_ARGUMENT_TYPES: tuple[type, ...] = (
     BatchOutcome,
     SweepSettings,
     SweepOutcome,
+    QuantizationSettings,
+    QuantizationResult,
 )
 
 

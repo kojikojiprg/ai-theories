@@ -20,6 +20,8 @@ THEORY_TOPICS: dict[str, tuple[str, str]] = {
         "KV キャッシュと推論の計算量",
         "03_efficient_training/010_kv_cache_and_inference_compute.ipynb",
     ),
+    "013": ("量子化の基礎", "03_efficient_training/013_quantization_basics.ipynb"),
+    "015": ("長文脈拡張", "03_efficient_training/015_long_context_extension.ipynb"),
     "016": ("SFT(指示チューニング)", "04_alignment/016_supervised_fine_tuning.ipynb"),
     "017": ("報酬モデルと RLHF", "04_alignment/017_reward_model_and_rlhf.ipynb"),
     "027": (
