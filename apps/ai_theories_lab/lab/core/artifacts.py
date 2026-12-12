@@ -10,6 +10,8 @@
     - ``sft-synthetic``: 017 が上げた、016 の合成の指示データで SFT(Supervised Fine-Tuning)した版。
 - トークナイザ ``kojikojiprg/ai-theories-tokenizer-en``(``tokenizer.json``。
   モデルには同梱されない)。
+- 評価窓のコーパス ``kojikojiprg/ai-theories-corpus-en-pretraining``(Dataset。``corpus.txt`` と
+  ``metadata.json``)。評価窓の作り方は ``lab/core/evaluation.py``。
 
 モデルの構築は、010・016・017 のノートブックが ``config.json`` から組み立てている手順と同じ
 (RoPE・RMSNorm・SwiGLU の小型 GPT)。構造が想定と違う ``config.json`` は、黙って別の構造のモデルを
@@ -27,6 +29,7 @@ import torch
 from huggingface_hub import hf_hub_download
 
 from lab.core.device import select_device
+from lab.core.evaluation import EvaluationWindows, load_evaluation_windows
 from src.data.tokenizer import BPEIDTokenizer, load_bpe_id_tokenizer_from_hub
 from src.layers.feedforward import SwiGLUFeedForwardNetwork
 from src.layers.normalization import RMSNorm
@@ -100,11 +103,13 @@ class Resources:
         device: 生成に使うデバイス。
         tokenizer: 英語のバイトレベル BPE トークナイザ。
         models: ``ModelSpec.key`` から読み込み済みのモデルへの対応。
+        evaluation: bits-per-byte を測る評価窓(015 と同じもの)。
     """
 
     device: torch.device
     tokenizer: BPEIDTokenizer
     models: dict[str, LoadedModel]
+    evaluation: EvaluationWindows
 
 
 def build_model(config: dict) -> GPTLanguageModel:
@@ -181,7 +186,7 @@ def load_model(spec: ModelSpec, device: torch.device) -> LoadedModel:
 
 
 def load_resources() -> Resources:
-    """トークナイザと 3 ブランチのモデルを、同時にメモリへ載せる(起動時に 1 回だけ呼ぶ)。"""
+    """トークナイザと 3 ブランチのモデルを同時にメモリへ載せ、評価窓を作る(起動時に 1 回だけ)。"""
     device = select_device()
     tokenizer, _ = load_bpe_id_tokenizer_from_hub(TOKENIZER_REPO_ID)
     models = {spec.key: load_model(spec, device) for spec in MODEL_SPECS}
@@ -191,4 +196,8 @@ def load_resources() -> Resources:
                 f"{loaded.spec.key}: 語彙サイズ({loaded.config['vocabulary_size']})が"
                 f"トークナイザ({tokenizer.vocab_size})と一致しない"
             )
-    return Resources(device=device, tokenizer=tokenizer, models=models)
+    sequence_lengths = {loaded.max_sequence_length for loaded in models.values()}
+    if len(sequence_lengths) != 1:
+        raise ValueError(f"モデルの学習長がそろっていない: {sorted(sequence_lengths)}")
+    evaluation = load_evaluation_windows(tokenizer, sequence_lengths.pop())
+    return Resources(device=device, tokenizer=tokenizer, models=models, evaluation=evaluation)
