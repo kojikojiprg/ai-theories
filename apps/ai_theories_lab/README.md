@@ -24,7 +24,7 @@ models:
 
 ## 1. 概要
 
-現在の機能は、段階 1 の 3 つと、段階 2-1 の 2 つ(バッチ推論のタブと、手元専用の常駐サーバ)です。
+現在の機能は、段階 1 の 3 つと、段階 2-1 の 2 つ(バッチ推論のタブと、手元専用の常駐サーバ)と、段階 2-2 の量子化のタブです。
 
 | 機能 | できること | 使うモデル(Hub のブランチ) |
 |---|---|---|
@@ -33,6 +33,7 @@ models:
 | 指示への応答 | 016 の合成課題(英単語の列に対する 4 種類の操作)の指示に答える。見たことのあるテンプレートと未見のテンプレートを選べる。正解は規則で決まるので、完全一致したかを表示する | `sft-synthetic` |
 | バッチ推論(段階 2-1) | 合成の負荷(要求の数・出力長の平均と変動係数・一斉または Poisson 過程の到着)を、同じ条件で static batching と continuous batching に流して比べる。最大バッチサイズ・KV キャッシュの管理方式(最大長の分を確保 / PagedAttention)・ブロックの大きさ・予算・共通の system prompt を選べる。表は、**機器によらない量**(反復の回数・無駄な行の割合・要求ごとの待ちの反復数・出力トークンあたりの反復数・KV キャッシュの使用量・退避の回数。スケジューラとメモリ管理だけで決まり、一括の負荷では、機器が変わっても実行ごとに同じ値になる)を先に、**実時間の指標**(スループット・最初のトークンまでの時間(Time To First Token)・出力トークンあたりの時間(Time Per Output Token)・待ち行列の待ち時間。機器に依存するので、ウォームアップの後に同じ負荷を 3 回実行した中央値と(最小〜最大))をその後に、さらに 1 反復の時間の内訳(forward・入力の配置・その他・待ち)と、固定費の割合(1 反復の時間が行数にどれだけ依存するか)を示す。要求ごとの時間の帯と KV キャッシュの使用量の推移を図で示す(図は、全体の時間が中央値の実行)。027 の観察 D(最大バッチサイズを振って、スループットと待ち時間の関係を測る)も実行できる | `main`・`gqa` |
 | 常駐サーバと HTTP の API(段階 2-1・手元専用) | 常駐のエンジンが、実行中に届く要求を受け付けて同時に進める(continuous batching または static batching)。`POST /v1/generate`(`stream: true`で Server-Sent Events による逐次表示)・`GET /v1/health`・`GET /v1/stats`。待ち行列の上限(HTTP 429)・要求の時間の上限・切断による取り消し・停止の手順を持つ。負荷を掛ける道具(`lab/serving/loadgen.py`)で、本物の HTTP の同時要求を送って 2 つの方式を比べられる(5.1) | `main`・`gqa` |
+| 量子化(段階 2-2) | 013 の重みの量子化を選んで(方式 absmax / zero point / NF4・ビット幅 2〜8(NF4 は 4)・粒度 テンソル / チャネル / ブロック(大きさ 32〜256)・二重量子化(NF4 のみ))、各層の線形層を量子化した複製を作り、元のモデルと比べる。示す量は、線形層の格納のバイト数(この実装が実際に格納している値と、符号をすき間なく詰めた理論の値)、015 と同じ評価窓(既定 16 窓・すべての 147 窓)を長さ L の区間に分けた bits-per-byte、貪欲法の生成で最初に分かれるまでのトークンの一致率。**この実装は速くならず、計算時のメモリも減らない**(forward のたびに重みを FP32 に戻すため)ことを画面に書く | `main`・`gqa` |
 
 ## 2. 使用した理論
 
@@ -43,6 +44,8 @@ models:
 | [008 デコーディング戦略](https://github.com/kojikojiprg/ai-theories/blob/main/theories/02_pretraining/008_decoding_strategies.ipynb) | 「文章の生成」のデコードの方法(top-k・top-p のフィルタとビームサーチは`src/generation/decoding.py`のものをそのまま使う)。退化(Degeneration、同じ句の繰り返し)を、貪欲法と top-p を並べて見る。「モデルの中を見る」の、トークンごとの確率とエントロピー。常駐サーバの要求ごとのデコードの設定(貪欲法・temperature・top-k・top-p。ビームサーチは使えない) |
 | [010 KV キャッシュと推論の計算量](https://github.com/kojikojiprg/ai-theories/blob/main/theories/03_efficient_training/010_kv_cache_and_inference_compute.ipynb) | 「文章の生成」の KV キャッシュの有無(`src/generation/cache.py`)と、`gqa`ブランチのモデル(Key / Value のヘッド数を減らした Grouped-Query Attention)。貪欲法では KV キャッシュの有無で生成結果が一致する。「バッチ推論」と常駐サーバの、エンジンを通した生成は、010 の 1 要求ずつの生成と一致する(試験の基準) |
 | [027 推論サーバ: continuous batching と PagedAttention](https://github.com/kojikojiprg/ai-theories/blob/main/theories/03_efficient_training/027_inference_serving.ipynb) | 「バッチ推論」と常駐サーバのエンジン。スケジューラ(static batching・continuous batching)・KV キャッシュの管理(最大長の確保・PagedAttention のブロック表・接頭辞の共有・書き込み時の複製・退避)・1 回の forward で行ごとに位置の違う要求を進める実行器・合成の負荷・指標・見積もり用の`DryRunner`は、`src/serving/`のものをそのまま使う。最大バッチサイズの既定値 16 は、027 の 7.10 節による |
+| [013 量子化の基礎](https://github.com/kojikojiprg/ai-theories/blob/main/theories/03_efficient_training/013_quantization_basics.ipynb) | 「量子化」の重みの量子化(absmax・zero point・NF4・二重量子化・`QuantizedLinear`・格納のバイト数の閉形式。`src/quantization/`のものをそのまま使う)。量子化するのは`blocks`の中の線形層だけで、トークン埋め込みと、それと重みを共有する出力層は量子化しない(013 と同じ) |
+| [015 長文脈拡張](https://github.com/kojikojiprg/ai-theories/blob/main/theories/03_efficient_training/015_long_context_extension.ipynb) | 「量子化」の評価窓。015 と同じ手順(コーパスの末尾 5% を記事ごとの区間に分け、区間ごとに符号化して長さ $8L$ の窓を切り出す)で作り、015 の窓の集合(147 窓・12 記事)とハッシュが一致することを`tests/hub/`で確かめる。長い文脈そのもの(周波数の変換)は [#17](https://github.com/kojikojiprg/ai-theories/issues/17) で足す |
 | [016 SFT(指示チューニング)](https://github.com/kojikojiprg/ai-theories/blob/main/theories/04_alignment/016_supervised_fine_tuning.ipynb) | 「指示への応答」の合成の指示データ(`src/data/instruction.py`)、見たことのあるテンプレートと未見のテンプレート、終端記号までの貪欲法の生成と採点(`src/generation/stopping.py`) |
 | [017 報酬モデルと RLHF](https://github.com/kojikojiprg/ai-theories/blob/main/theories/04_alignment/017_reward_model_and_rlhf.ipynb) | 「指示への応答」のモデル。017 が 016 の条件 1 のレシピで SFT し、LoRA をマージして`sft-synthetic`ブランチに上げたもの |
 
@@ -116,12 +119,14 @@ apps/ai_theories_lab/
 │   │   ├── artifacts.py        #   Hub からの読み込み、config.json からのモデルの構築、モデルの登録
 │   │   ├── passages.py         #   合成の負荷の書き出しに使う固定の英文(コーパスを持たないため)
 │   │   ├── device.py           #   デバイスの選択、@spaces.GPU の装飾子(gpu)
-│   │   └── timing.py           #   計測(同期を取り、画面の更新の待ちを除く)
+│   │   ├── timing.py           #   計測(同期を取り、画面の更新の待ちを除く)
+│   │   └── evaluation.py       #   評価窓(015 と同じ。起動時に Hub のコーパスから作る)と bits-per-byte
 │   ├── features/               # 機能ごとに、処理(service.py)と画面(ui.py)
 │   │   ├── generation/         #   文章の生成(008・010)
 │   │   ├── inspection/         #   モデルの中を見る(001・005・008)。図は figures.py
 │   │   ├── instruction/        #   指示への応答(016・017)
-│   │   └── serving/            #   バッチ推論(027。画面のタブ。1 回の @spaces.GPU の関数で完結)。図は figures.py
+│   │   ├── serving/            #   バッチ推論(027。画面のタブ。1 回の @spaces.GPU の関数で完結)。図は figures.py
+│   │   └── quantization/       #   量子化(013。評価窓は 015 と同じ)
 │   ├── serving/                # 常駐サーバ(手元専用。Gradio と spaces を import しない)
 │   │   ├── engine.py           #   反復を 1 つずつ進める常駐のエンジン(src/serving/ の部品の組み合わせ)
 │   │   ├── runtime.py          #   エンジンを動かす 1 本のスレッド、読み込み・起動・停止
@@ -145,6 +150,7 @@ apps/ai_theories_lab/
 | `kojikojiprg/ai-theories-small-gpt-en` | `gqa` | Key / Value のヘッドを 4 に減らして追加学習した版 | 010 実験 D |
 | `kojikojiprg/ai-theories-small-gpt-en` | `sft-synthetic` | 合成の指示データで SFT し、LoRA をマージした版 | 017 |
 | `kojikojiprg/ai-theories-tokenizer-en` | `main` | 語彙 8,192 のバイトレベル BPE(Byte Pair Encoding) | 008 |
+| `kojikojiprg/ai-theories-corpus-en-pretraining`(Dataset) | `main` | 事前学習のコーパス(`corpus.txt`、約 24MB)と`metadata.json`(記事の境界`article_offsets`)。末尾 5% の検証の部分から、起動時に評価窓を作る。取得できなければ起動を止める(Wikipedia API には取りに行かない) | 006・015 |
 
 ブランチ名で取得するので、Hub 側でブランチが更新されると、再起動した Space は新しい重みを読みます。固定したい場合は、`lab/core/artifacts.py`の`ModelSpec.revision`をコミットのハッシュにします。
 
@@ -158,7 +164,7 @@ apps/ai_theories_lab/
 - 取り出した注意の重みと Value から、その層の出力を計算し直すと、その層が実際に返した出力と一致する(Grouped-Query Attention の Key / Value の複製も含む)。
 - 取り出した注意の重みは、Query・Key(RoPE の適用後)から softmax で計算し直した値と一致する。
 
-### 段階 2-2(量子化・長い文脈)の設計の方針(未実装)
+### 段階 2-2(量子化・長い文脈)の設計の方針(量子化は実装済み、長い文脈は未実装)
 
 段階 2-2 は、量子化のタブ(013)と長い文脈のタブ(015)として足します。設計は [`apps/README.md`](https://github.com/kojikojiprg/ai-theories/blob/main/apps/README.md) の「段階 2-2 の設計」の節で決めました。実装の Issue は [#16](https://github.com/kojikojiprg/ai-theories/issues/16)(量子化のタブ)と [#17](https://github.com/kojikojiprg/ai-theories/issues/17)(長い文脈のタブ)です。このアプリの作りに関わる方針は、次のとおりです。
 
@@ -166,7 +172,7 @@ apps/ai_theories_lab/
 - **Dynamic scaling**: KV キャッシュなしのときだけ選べます。KV キャッシュありとの組み合わせは、`service.py`の入力の検査で拒否し、`@spaces.GPU`の関数を呼ぶ前に`gr.Error`にします(`src/`には、この組み合わせを止める検査がないため)。
 - **量子化したモデル**: 選んだときに、`@spaces.GPU`の関数の中で、起動時に読み込んだ FP32 のモデルを複製して作ります。引数は設定の値だけで、モデルはプロセスの境界を越えません(次の小節)。キャッシュは持ちません。
 - **長い文脈のモデル**: 選んだ係数 $s$ で、起動時に読み込んだモデルを複製し、`max_sequence_length`を $sL$ に書き換え、倍率 $s$ の周波数の変換を RoPE に注入して作ります。量子化したモデルと同じく、`@spaces.GPU`の関数の中で作ります。
-- **評価窓**: 起動時(モジュールの読み込み時)に、015 と同じ手順で、`kojikojiprg/ai-theories-corpus-en-pretraining`から作ります。
+- **評価窓**: 起動時(モジュールの読み込み時)に、015 と同じ手順で、`kojikojiprg/ai-theories-corpus-en-pretraining`から作ります(`lab/core/evaluation.py`。起動の時間は手元で約 6 秒)。量子化のタブは、アプリのモデルの学習長が L = 256 なので、長さ $8L$ の窓を長さ L の 8 区間に分けて bits-per-byte を測ります(015 の実験 D と同じ)。
 - **速さ**: 量子化した線形層(`QuantizedLinear`)は、forward のたびに重みを FP32 に戻すので、速くならず、計算時のメモリも減りません。このことを画面に書きます。
 - **常駐サーバ**: 量子化と長い文脈は、常駐サーバと HTTP の API では選べません。
 
@@ -182,7 +188,7 @@ ZeroGPU の外(手元の MPS や CPU)では`@spaces.GPU`が何もしないので
 
 - **引数と戻り値は、Python の値と numpy 配列だけにする。** GPU 上のテンソル、モデル、トークナイザは渡さない。`gr.State`に入る値(`Tokenization`・`ModelAnalysis`)も同じ。`analyze()`は、計算の最後に`.cpu().numpy()`で CPU の値にしてから返す。
 - **モデルとトークナイザは、起動時に読み込んだものを、関数の中で参照する。** 引数では渡さない。
-- **入力の検査(GPU を使わずに判定できるもの)は、`@spaces.GPU`の関数に入る前に行う。** 誤った入力で ZeroGPU の利用枠を使わないためである。画面のイベントの関数(`generate_text`・`compare_methods`・`answer_instruction`・`run_model`・`run_batch_inference`・`measure_batch_sizes`)が、`service.py`の検査の関数(`check_generation_request`・`parse_words`・`check_instruction_request`・`check_analysis_request`・`check_batch_request`・`check_sweep_request`)を呼び、誤りを`gr.Error`に変えてから、検査を通った入力だけを、`@spaces.GPU`を付けた関数(`generate_text_on_gpu`・`compare_methods_on_gpu`・`answer_instruction_on_gpu`・`run_model_on_gpu`・`run_batch_inference_on_gpu`・`measure_batch_sizes_on_gpu`。計算だけを行う)に渡す。バッチ推論の検査は、モデルを動かさずに反復の回数を見積もり(`DryRunner`)、`@spaces.GPU`の関数の時間(60 秒)に収まらない負荷を、GPU を割り当てる前に断る。`@spaces.GPU`の関数の中で起きた例外は、`gr.Error`以外ではメッセージが届かず、クラス名だけの「ZeroGPU worker error」になる。比べる 2 つのデコードの方法は、どちらも生成の前に検査する。
+- **入力の検査(GPU を使わずに判定できるもの)は、`@spaces.GPU`の関数に入る前に行う。** 誤った入力で ZeroGPU の利用枠を使わないためである。画面のイベントの関数(`generate_text`・`compare_methods`・`answer_instruction`・`run_model`・`run_batch_inference`・`measure_batch_sizes`・`quantize_model`)が、`service.py`の検査の関数(`check_generation_request`・`parse_words`・`check_instruction_request`・`check_analysis_request`・`check_batch_request`・`check_sweep_request`・`check_quantization_request`)を呼び、誤りを`gr.Error`に変えてから、検査を通った入力だけを、`@spaces.GPU`を付けた関数(`generate_text_on_gpu`・`compare_methods_on_gpu`・`answer_instruction_on_gpu`・`run_model_on_gpu`・`run_batch_inference_on_gpu`・`measure_batch_sizes_on_gpu`・`quantize_on_gpu`。計算だけを行う)に渡す。バッチ推論の検査は、モデルを動かさずに反復の回数を見積もり(`DryRunner`)、`@spaces.GPU`の関数の時間(60 秒)に収まらない負荷を、GPU を割り当てる前に断る。`@spaces.GPU`の関数の中で起きた例外は、`gr.Error`以外ではメッセージが届かず、クラス名だけの「ZeroGPU worker error」になる。比べる 2 つのデコードの方法は、どちらも生成の前に検査する。
 - **層・ヘッド・位置・語の選び直しは、`gr.State`の値だけで表示を作り直し、モデルを動かさない。** モデルを動かす関数には、`@spaces.GPU`が要る。
 
 `tests/unit/`の次の試験が確かめます。pickle の呼び出しだけでは、`torch.nn.Module`も CPU 以外のテンソルも例外にならず、検出できません。手元には GPU のテンソルが出てこないので、型の **許可リスト** で調べます(Python の値・numpy 配列・`lab.`のデータクラスとその入れ物。このアプリでは、CPU 上のテンソルも許さない)。
@@ -191,7 +197,7 @@ ZeroGPU の外(手元の MPS や CPU)では`@spaces.GPU`が何もしないので
 - `test_input_checks.py`: 入力の検査の関数(`service.py`の`check_*`)が、計算の関数(`generate_events`・`respond`・`analyze`)と同じメッセージで誤りを知らせること。
 - `test_zero_gpu_state.py`: 「解析する」の引数と結果を往復させた後で、層・ヘッド・位置・語を選び直した表示が、往復の前と同じであること。選び直しがモデルを動かさないこと。
 - `test_zero_gpu_simulated.py`: すべての`@spaces.GPU`の関数が往復を通るアプリを組み立て、`gradio_client`から、往復を通さないアプリと同じ手順で呼んで、出力が一致すること。解析の後の選び直しで、GPU の関数が呼ばれないこと。
-- `test_architecture.py`: 誤った入力(16 通り。バッチ推論の、要求の数・変動係数・時間の上限を超える負荷・到着率・観察 D の水準を含む)では`@spaces.GPU`の関数が呼ばれず、正しい入力では 1 回だけ呼ばれること、`@spaces.GPU`の関数の本体に`raise`・`try`・検査の関数の呼び出しがないこと、`@spaces.GPU`の関数の引数の注釈にモデル・トークナイザがないこと、モデルを動かす関数が`@spaces.GPU`の関数かその補助であること、機能のコードがモデルを読み込まない・デバイスへ移さないこと、`app.py`が起動時にモデルを読み込むこと。
+- `test_architecture.py`: 誤った入力(21 通り。バッチ推論の、要求の数・変動係数・時間の上限を超える負荷・到着率・観察 D の水準と、量子化の、NF4 のビット幅・NF4 以外の二重量子化・ブロックの大きさ・モデル・評価窓の数を含む)では`@spaces.GPU`の関数が呼ばれず、正しい入力では 1 回だけ呼ばれること、`@spaces.GPU`の関数の本体に`raise`・`try`・検査の関数の呼び出しがないこと、`@spaces.GPU`の関数の引数の注釈にモデル・トークナイザがないこと、モデルを動かす関数が`@spaces.GPU`の関数かその補助であること、機能のコードがモデルを読み込まない・デバイスへ移さないこと、`app.py`が起動時にモデルを読み込むこと。
 
 **これらの試験が確かめるのは、受け渡す値の型と往復までです。** 別のプロセスと本物の GPU は使っていないので、本物の ZeroGPU 上の動作(GPU の割り当て・待ち行列・利用枠・本物の CUDA のテンソルを`.cpu()`した結果)は、公開するときに確かめる必要があります。
 
@@ -345,7 +351,10 @@ uv run pytest tests/hub -m hub       # tests/hub/。Hub の本物のアーティ
   - `test_serving_engine.py`: **エンジンを通した貪欲法の生成が、要求ごとに 1 件ずつ生成した結果(`src/serving/reference.py`の`reference_generate()`)と一致する**(logits の許容誤差は`logits_tolerance()`で、計算する型の丸めの単位から導く。固定の値ではない)。到着の順序・最大バッチサイズ 2〜4・ブロックの大きさ 1・4・64・最大長の確保・static batching・退避が起きる設定・接頭辞の共有でも一致する。上位 2 つの logits の差が許容誤差の 2 倍以下の手でトークンが分かれた場合は、その手までを比べる。`ServingEngine.run()`と反復の列が一致すること。行ごとのサンプリングが、記録した logits とシードで再現できること。取り消し(実行中・待機中、3 つの方式)でブロックが戻ること。時間の上限・待ち行列の上限・誤った要求・停止の手順。
   - `test_serving_api.py`: 本物の uvicorn を別のスレッドで起動し、本物の HTTP の接続で呼ぶ。**同時に送った要求が、それぞれ自分の出力を受け取る(取り違えがない)** こと、逐次表示のトークンを連結したものが逐次でない応答と一致すること(マルチバイト文字を含む)、待ち行列の上限での 429 と`Retry-After`、長すぎる入力の 422、時間の上限での 504、クライアントの切断(逐次表示・逐次でない応答・待ち行列で待っている間)での取り消しと、ブロックがすべて戻ること(`PagedKeyValueStore`の使用状況が実行前に戻り、`check_consistency()`が通る)、読み込み中と読み込みの失敗の応答、停止のときの扱い(実行中は終わらせ、未開始は取り消す。猶予が過ぎたら取り消す)。
   - `test_serving_loadgen.py`: 同じ条件なら同じ負荷になること、閉じた負荷・開いた負荷・逐次でない応答、待ち行列の上限での拒否の集計、コマンドラインの出力。
-- `tests/hub/`の確認: チェックポイントの SHA-256(017・010 のノートブックの記録との一致)、設定が 010 の`PROD_CONFIG`と一致、合成課題の完全一致率(見たことのあるテンプレートが 0.5 以上、未見のテンプレートが基準値 0.25 未満)、退化の例で貪欲法の 4-gram 重複率が top-p より高いこと、本物のトークナイザと本物の重みでの、注意の重みの取り出しの一致。**本物の`main`・`gqa`で、常駐のエンジンを通した生成が、1 要求ずつの生成と一致すること**(`test_hub_serving.py`。continuous・退避・static の 3 つの場合。手元の MPS で、logits の最大の差は約 4e-6〜5e-6 で、許容誤差の約 2e-3 を大きく下回った)と、バッチ推論が本物の重みで動くこと。
+- 量子化と評価窓の試験(`tests/unit/`。重みが乱数の代替アーティファクトで、評価窓のコーパスも、本物と同じ形(356 記事・`article_offsets`)の乱数の英単語の列):
+  - `test_quantization_service.py`: 4・8 ビットで、実際の格納のバイト数と理論の値が 013 の閉形式(`compute_quantized_storage_bytes`)と一致すること、2・3 ビットなどは 1 要素 1 バイトで持つので実際が理論より大きいこと、量子化するのが`blocks`の中の線形層だけで、トークン埋め込みと出力層(重みを共有したまま)を変えないこと、元のモデルの重みが変わらないこと、ビット幅を 8 から 2 に減らすと bits-per-byte の差が大きくなり一致率が下がらないこと、窓・区間・書き出しの数、最初に分かれるまでの一致の数え方、入力の検査。
+  - `test_evaluation_windows.py`: 窓の長さが $8L$ で、どの窓も 1 つの記事の区間を符号化したトークン列の連続した部分列であること、トークンのバイト数の表が復号した文字列のバイト数と一致すること、16 窓の選び方が 015 の規則どおり決定的で 8 記事をまたぐこと、区間への分割と bits-per-byte の計算。
+- `tests/hub/`の確認: チェックポイントの SHA-256(017・010 のノートブックの記録との一致)、設定が 010 の`PROD_CONFIG`と一致、合成課題の完全一致率(見たことのあるテンプレートが 0.5 以上、未見のテンプレートが基準値 0.25 未満)、退化の例で貪欲法の 4-gram 重複率が top-p より高いこと、本物のトークナイザと本物の重みでの、注意の重みの取り出しの一致。**本物の`main`・`gqa`で、常駐のエンジンを通した生成が、1 要求ずつの生成と一致すること**(`test_hub_serving.py`。continuous・退避・static の 3 つの場合。手元の MPS で、logits の最大の差は約 4e-6〜5e-6 で、許容誤差の約 2e-3 を大きく下回った)と、バッチ推論が本物の重みで動くこと。**本物のコーパスで作った評価窓が、015 と同じ 147 窓・12 記事で、ハッシュが 015 の印字の`fda0bc5f5ca5b332`と一致すること**(`test_hub_evaluation_windows.py`)。
 - 重い計測(観察 D の本番の規模、大きな負荷)は、試験では走らせません。
 
 ### 5.3 公開する場合: Hugging Face Spaces(ZeroGPU)へのデプロイ
