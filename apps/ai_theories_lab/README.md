@@ -158,6 +158,18 @@ apps/ai_theories_lab/
 - 取り出した注意の重みと Value から、その層の出力を計算し直すと、その層が実際に返した出力と一致する(Grouped-Query Attention の Key / Value の複製も含む)。
 - 取り出した注意の重みは、Query・Key(RoPE の適用後)から softmax で計算し直した値と一致する。
 
+### 段階 2-2(量子化・長い文脈)の設計の方針(未実装)
+
+段階 2-2 は、量子化のタブ(013)と長い文脈のタブ(015)として足します。設計は [`apps/README.md`](https://github.com/kojikojiprg/ai-theories/blob/main/apps/README.md) の「段階 2-2 の設計」の節で決めました。実装の Issue は [#16](https://github.com/kojikojiprg/ai-theories/issues/16)(量子化のタブ)と [#17](https://github.com/kojikojiprg/ai-theories/issues/17)(長い文脈のタブ)です。このアプリの作りに関わる方針は、次のとおりです。
+
+- **経路**: 長い文脈は、生成の経路(`src/generation/`、評価窓の forward と生成)だけで扱います。バッチ推論のタブと常駐サーバの実行器(`src/serving/`の`ServingModel`)は、周波数の変換のあるモデルを拒否するので、変えません。`src/`も変えません(固定するコミットの更新は要りません)。
+- **Dynamic scaling**: KV キャッシュなしのときだけ選べます。KV キャッシュありとの組み合わせは、`service.py`の入力の検査で拒否し、`@spaces.GPU`の関数を呼ぶ前に`gr.Error`にします(`src/`には、この組み合わせを止める検査がないため)。
+- **量子化したモデル**: 選んだときに、`@spaces.GPU`の関数の中で、起動時に読み込んだ FP32 のモデルを複製して作ります。引数は設定の値だけで、モデルはプロセスの境界を越えません(次の小節)。キャッシュは持ちません。
+- **長い文脈のモデル**: 選んだ係数 $s$ で、起動時に読み込んだモデルを複製し、`max_sequence_length`を $sL$ に書き換え、倍率 $s$ の周波数の変換を RoPE に注入して作ります。量子化したモデルと同じく、`@spaces.GPU`の関数の中で作ります。
+- **評価窓**: 起動時(モジュールの読み込み時)に、015 と同じ手順で、`kojikojiprg/ai-theories-corpus-en-pretraining`から作ります。
+- **速さ**: 量子化した線形層(`QuantizedLinear`)は、forward のたびに重みを FP32 に戻すので、速くならず、計算時のメモリも減りません。このことを画面に書きます。
+- **常駐サーバ**: 量子化と長い文脈は、常駐サーバと HTTP の API では選べません。
+
 ### ZeroGPU のプロセス境界を越える値
 
 ZeroGPU では、`@spaces.GPU`を付けた関数が、別のプロセスで動きます。**関数の引数と戻り値(生成器なら yield した値の 1 つずつ)は、`multiprocessing`のキューを通して、pickle で受け渡されます。** これは、`spaces` 0.51.3 のソース(`zero/wrappers.py`と`utils.py`)で確認しました。公式ドキュメント(https://huggingface.co/docs/hub/spaces-zerogpu。原稿は hub-docs の`docs/hub/spaces-zerogpu.md`)には、引数・戻り値・生成器に関する制約の記述がありません。公式ドキュメントが書いている、関数の書き方に関する制約は、次のとおりです。
