@@ -1,7 +1,8 @@
 """代替のアーティファクト(乱数の重み)。
 
 構造だけが本物と同じで重みが乱数のモデル(``main``・``gqa``・``sft-synthetic``)と、小さな語彙の
-トークナイザを、Hugging Face のキャッシュと同じ配置(``refs/``・``snapshots/``)で作る。
+トークナイザと、評価窓を作るコーパス(Dataset)を、Hugging Face のキャッシュと同じ配置
+(``refs/``・``snapshots/``)で作る。
 オフラインで読み込めば、アプリのコードは Hub から取得する経路(``hf_hub_download``)をそのまま通る。
 重みが乱数なので、**生成される文章や応答の中身には意味がなく、モデルの性能は何も確かめられない。**
 確かめるのは、コードの経路と、理論が要求する不変条件である。
@@ -11,11 +12,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 from pathlib import Path
 
 import torch
 
+import src.data.text as text_module
 from lab.core.artifacts import MODEL_REPO_ID, TOKENIZER_REPO_ID, build_model
+from lab.core.evaluation import CORPUS_REPO_ID, MANIFEST_NAME, VALIDATION_RATIO
 from src.data.instruction import SEEN_INSTRUCTIONS, UNSEEN_INSTRUCTIONS, WORD_VOCABULARY
 from src.data.tokenizer import BPEIDTokenizer, learn_bpe, save_bpe_id_tokenizer_json
 from tests.constants import GQA_KEY_VALUE_HEADS, PRODUCTION_CONFIG
@@ -31,10 +35,13 @@ TRAINING_SENTENCES = [
 
 
 def _write_repository(
-    cache_dir: Path, repo_id: str, revisions: dict[str, dict[str, bytes]]
+    cache_dir: Path,
+    repo_id: str,
+    revisions: dict[str, dict[str, bytes]],
+    repo_type: str = "model",
 ) -> None:
     """Hugging Face のキャッシュと同じ配置(refs/・snapshots/)でリポジトリを書く。"""
-    repo_dir = cache_dir / f"models--{repo_id.replace('/', '--')}"
+    repo_dir = cache_dir / f"{repo_type}s--{repo_id.replace('/', '--')}"
     for revision, files in revisions.items():
         commit = hashlib.sha1(f"{repo_id}@{revision}".encode()).hexdigest()
         snapshot = repo_dir / "snapshots" / commit
@@ -90,4 +97,56 @@ def build_stand_in_artifacts(directory: Path) -> Path:
     _write_repository(
         cache_dir, TOKENIZER_REPO_ID, {"main": {"tokenizer.json": tokenizer_path.read_bytes()}}
     )
+    _write_repository(
+        cache_dir, CORPUS_REPO_ID, {"main": build_stand_in_corpus()}, repo_type="dataset"
+    )
     return cache_dir
+
+
+STAND_IN_LONG_ARTICLES = 12
+"""検証の部分に入る長い記事の数(評価窓を 2 個以上持つ記事を、16 窓に要る 8 本より多くする)。"""
+STAND_IN_LONG_ARTICLE_WORDS = 5000
+STAND_IN_SHORT_ARTICLE_WORDS = 3000
+
+
+def build_stand_in_corpus() -> dict[str, bytes]:
+    """本物のコーパスと同じ形の ``corpus.txt`` と ``metadata.json``(中身は乱数の英単語の列)。
+
+    記事の数とリビジョン ID は本物のマニフェスト(``en_006_pretraining.json``)と同じにし、
+    ``article_offsets`` を付ける(``validate_wikipedia_article_offsets()`` の検証を通る形)。
+    末尾の記事を長くし、検証の部分(末尾 5%)に、評価窓を 2 個以上持つ記事が 8 本以上入るようにする。
+    """
+    manifest_path = Path(text_module.__file__).parent / "wikipedia_manifests" / MANIFEST_NAME
+    items = list(json.loads(manifest_path.read_text(encoding="utf-8")).items())
+    rng = random.Random(0)
+    words = [w.lower() for w in WORD_VOCABULARY]
+    articles = []
+    for index in range(len(items)):
+        long = index >= len(items) - STAND_IN_LONG_ARTICLES
+        count = STAND_IN_LONG_ARTICLE_WORDS if long else STAND_IN_SHORT_ARTICLE_WORDS
+        articles.append(" ".join(rng.choice(words) for _ in range(count)) + ".")
+    offsets, position = [], 0
+    for index, article in enumerate(articles):
+        offsets.append(
+            {
+                "manifest_index": index,
+                "revision_id": int(items[index][1]),
+                "start": position,
+                "end": position + len(article),
+            }
+        )
+        position += len(article) + 1
+    corpus = "\n".join(articles)
+    metadata = {
+        "manifest": MANIFEST_NAME,
+        "manifest_article_count": len(items),
+        "fetched_article_count": len(items),
+        "skipped_articles": [],
+        "raw_bytes": len(corpus.encode("utf-8")),
+        "validation_ratio": VALIDATION_RATIO,
+        "article_offsets": offsets,
+    }
+    return {
+        "corpus.txt": corpus.encode("utf-8"),
+        "metadata.json": json.dumps(metadata).encode("utf-8"),
+    }

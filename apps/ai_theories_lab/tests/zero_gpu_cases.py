@@ -36,6 +36,7 @@ GPU_FUNCTION_OF = {
     "run_model": "run_model_on_gpu",
     "run_batch_inference": "run_batch_inference_on_gpu",
     "measure_batch_sizes": "measure_batch_sizes_on_gpu",
+    "quantize_model": "quantize_on_gpu",
 }
 """画面のイベントの関数の名前から、その中で呼ぶ ``@gpu`` の関数の名前へ。"""
 GENERATOR_HANDLERS = {"generate_text", "compare_methods"}
@@ -110,6 +111,19 @@ def sweep_arguments(**overrides: Any) -> dict[str, Any]:
     } | overrides
 
 
+def quantization_arguments(**overrides: Any) -> dict[str, Any]:
+    """``quantize_model`` の引数(既定は NF4・ブロック 64。スライダーは float で届く)。"""
+    return {
+        "method": "nf4",
+        "bits": 4.0,
+        "granularity": "block",
+        "block_size": 64,
+        "double_quantization": False,
+        "model_key": "main",
+        "num_windows": 16,
+    } | overrides
+
+
 def _too_many_tokens(resources: Resources) -> dict[str, Any]:
     base = tokenize(resources.tokenizer, TRAINING_SENTENCES[0])
     return {"tokenization": dataclasses.replace(base, pieces=base.pieces * 20)}
@@ -157,6 +171,14 @@ VALID_CASES: list[Any] = [
         id="batch-poisson-reserved-gqa-shared",
     ),
     pytest.param("measure_batch_sizes", lambda r: sweep_arguments(), id="sweep"),
+    pytest.param("quantize_model", lambda r: quantization_arguments(), id="quantize-nf4-block"),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(
+            method="zero_point", bits=3.0, granularity="channel", model_key="gqa"
+        ),
+        id="quantize-zero_point-3bit-channel-gqa",
+    ),
 ]
 """正しい入力。``(イベントの関数の名前, 引数を作る関数)``。"""
 
@@ -250,6 +272,36 @@ INVALID_CASES: list[Any] = [
         lambda r: sweep_arguments(num_requests=128.0, output_mean=96.0, output_cv=0.5),
         "負荷が大きすぎます",
         id="sweep-over-the-time-limit",
+    ),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(bits=8.0),
+        "NF4 は 4 ビット",
+        id="nf4-with-8-bits",
+    ),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(method="absmax", bits=8.0, double_quantization=True),
+        "二重量子化",
+        id="double-quantization-without-nf4",
+    ),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(block_size=48),
+        "ブロックの大きさ",
+        id="unknown-block-size",
+    ),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(model_key="sft-synthetic"),
+        "量子化できるモデル",
+        id="quantize-sft-model",
+    ),
+    pytest.param(
+        "quantize_model",
+        lambda r: quantization_arguments(num_windows=3),
+        "評価窓の数",
+        id="unknown-window-count",
     ),
 ]
 """誤った入力。``(イベントの関数の名前, 引数を作る関数, 画面に出るメッセージに含まれる文字列)``。"""

@@ -44,7 +44,10 @@ def about_markdown() -> str:
         "[ai-theories-small-gpt-en](https://huggingface.co/kojikojiprg/ai-theories-small-gpt-en)"
         "(ブランチ`main`・`gqa`・`sft-synthetic`)と "
         "[ai-theories-tokenizer-en](https://huggingface.co/kojikojiprg/ai-theories-tokenizer-en)"
-        " です。",
+        " です。評価窓の英文は、Dataset の "
+        "[ai-theories-corpus-en-pretraining]"
+        "(https://huggingface.co/datasets/kojikojiprg/ai-theories-corpus-en-pretraining)"
+        "(末尾 5% の検証の部分)から作っています。",
     )
 
 
